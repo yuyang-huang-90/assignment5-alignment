@@ -7,6 +7,7 @@ import torch
 from torch import Tensor
 from torch.utils.data import Dataset
 from transformers import PreTrainedTokenizerBase
+from torch.nn.utils.rnn import pad_sequence
 
 
 
@@ -46,7 +47,22 @@ def run_tokenize_prompt_and_output(
                 with labels, with value 1 where the corresponding label token
                 is part of the response and 0 otherwise.
     """
-    raise NotImplementedError
+    all_full = []
+    all_response_mask = []
+    for prompt, output in zip(prompt_strs, output_strs):
+        prompt_tokens = tokenizer(prompt, add_special_tokens=False)["input_ids"]
+        output_tokens = tokenizer(output, add_special_tokens=False)["input_ids"]
+        all_full.append(torch.tensor(prompt_tokens + output_tokens))
+        mask = [False] * (len(prompt_tokens) - 1) + [True] * len(output_tokens)
+        all_response_mask.append(torch.tensor(mask, dtype=torch.bool))
+
+    padded = pad_sequence(all_full, batch_first=True, padding_value=tokenizer.pad_token_id)
+
+    return {
+        "input_ids": padded[:, :-1],
+        "labels": padded[:, 1:],
+        "response_mask": pad_sequence(all_response_mask, batch_first=True, padding_value=False),
+    }
 
 
 def run_get_response_log_probs(
