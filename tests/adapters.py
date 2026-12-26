@@ -8,6 +8,7 @@ from torch import Tensor
 from torch.utils.data import Dataset
 from transformers import PreTrainedTokenizerBase
 from torch.nn.utils.rnn import pad_sequence
+import torch.nn.functional as F
 
 
 
@@ -98,7 +99,19 @@ def run_get_response_log_probs(
                 entropy for each position (present only if
                 return_token_entropy=True).
     """
-    raise NotImplementedError
+    logits = model(input_ids).logits
+    all_log_probs = F.log_softmax(logits, dim=-1)
+    label_log_probs = torch.gather(all_log_probs, dim=-1, index=labels.unsqueeze(-1)).squeeze(-1)
+    token_entropy = -torch.sum(torch.exp(all_log_probs) * all_log_probs, dim=-1)
+    if return_token_entropy:
+        return {
+                "log_probs": label_log_probs,
+                "token_entropy": token_entropy
+                }
+    else:
+        return {
+                "log_probs": label_log_probs
+                }
 
 
 def run_compute_rollout_rewards(
