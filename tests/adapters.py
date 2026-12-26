@@ -246,6 +246,11 @@ def run_compute_policy_gradient_loss(
                 Statistics from the underlying loss call, such as
                 clip-fraction components.
     """
+    if importance_reweighting_method == "none":
+        advantages = raw_rewards_or_advantages.reshape(-1, 1)
+        loss = -advantages * policy_log_probs
+        return loss, {}
+
     raise NotImplementedError
 
 
