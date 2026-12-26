@@ -143,7 +143,18 @@ def run_compute_rollout_rewards(
                 Reward statistics to log. At minimum, include the mean total
                 and format rewards over the rollout batch.
     """
-    raise NotImplementedError
+    rewards = []
+    format_rewards = []
+    for response, ground_truth in zip(rollout_responses, repeated_ground_truths):
+        reward = reward_fn(response, ground_truth)
+        rewards.append(reward["reward"])
+        format_rewards.append(reward["format_reward"])
+
+    metadata = {
+        "mean_reward": sum(rewards) / len(rewards),
+        "mean_format_reward": sum(format_rewards) / len(format_rewards),
+    }
+    return torch.tensor(rewards), metadata
 
 
 def run_compute_group_normalized_rewards(
