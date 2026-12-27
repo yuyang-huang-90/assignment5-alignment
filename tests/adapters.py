@@ -193,9 +193,6 @@ def run_compute_group_normalized_rewards(
                 your choice of other statistics to log (e.g. mean, std, max/min
                 of rewards).
     """
-    if advantage_normalizer == "mean":
-        raise NotImplementedError
-
     grouped = raw_rewards.reshape(-1, group_size)
     group_mean = grouped.mean(dim=-1, keepdim=True)
     group_std = grouped.std(dim=-1, keepdim=True)
@@ -206,6 +203,8 @@ def run_compute_group_normalized_rewards(
 
     if advantage_normalizer == "std":
         advantages = advantages / (group_std + advantage_eps)
+    elif advantage_normalizer == "mean":
+        advantages = advantages / (group_mean + advantage_eps)
 
     return advantages.reshape(-1), {"mean": group_mean.mean().item(), "std": group_std.mean().item()}
 
