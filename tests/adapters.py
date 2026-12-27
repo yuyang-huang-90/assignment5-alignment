@@ -283,7 +283,12 @@ def run_aggregate_loss_across_microbatch(
             A scalar containing the average loss. Make sure you can later call
             backward on this loss.
     """
-    raise NotImplementedError
+    masked_loss = per_token_policy_gradient_loss * mask
+    if loss_normalization == "constant":
+        return masked_loss.sum() / normalization_constant
+    else:
+        row_sum_loss = masked_loss.sum(dim=-1)
+        return (row_sum_loss / mask.sum(dim=-1).clamp(min=1)).mean(dim=-1)
 
 
 def run_grpo_train_step(
