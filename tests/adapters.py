@@ -400,8 +400,6 @@ def run_grpo_train_step(
                 Dict with metadata from the underlying loss call, gradient norm
                 before clipping, and any other statistics you might want to log.
     """
-    if importance_reweighting_method != "none":
-        raise NotImplementedError
     data = run_tokenize_prompt_and_output(repeated_prompts, rollout_responses, tokenizer)
     raw_rewards, reward_info = run_compute_rollout_rewards(reward_fn, rollout_responses, repeated_ground_truths)
     advantages, _ = run_compute_group_normalized_rewards(raw_rewards, group_size, baseline, advantage_eps, advantage_normalizer)
@@ -420,7 +418,12 @@ def run_grpo_train_step(
         mask = data["response_mask"][piece].to(device)
         adv = advantages[piece].to(device)
         out = run_get_response_log_probs(model, input_ids, labels, return_token_entropy=True)
-        per_token, _ = run_compute_policy_gradient_loss(adv, out["log_probs"])
+        per_token, _ = run_compute_policy_gradient_loss(
+            adv, out["log_probs"], importance_reweighting_method,
+            old_log_probs=None if old_log_probs is None else old_log_probs[piece].to(device),
+            response_mask=mask,
+            cliprange=cliprange,
+        )
         loss = run_aggregate_loss_across_microbatch(per_token, mask, loss_normalization, normalization_constant)
         if loss_normalization == "sequence":
             loss = loss * (len(input_ids) / batch_size)
