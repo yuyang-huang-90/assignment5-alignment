@@ -258,6 +258,14 @@ def run_compute_policy_gradient_loss(
         loss = -advantages * policy_log_probs
         return loss, {}
 
+    elif importance_reweighting_method in ("noclip", "grpo"):
+        advantages = raw_rewards_or_advantages.reshape(-1, 1)
+        ratio = torch.exp(policy_log_probs - old_log_probs)
+        objective = advantages * ratio
+        if importance_reweighting_method == "grpo":
+            objective = torch.minimum(objective, advantages * ratio.clamp(1 - cliprange, 1 + cliprange))
+        return -objective, {}
+
     raise NotImplementedError
 
 
