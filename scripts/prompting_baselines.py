@@ -9,6 +9,8 @@ data_path = base / "data" / "gsm8k" / "test.jsonl"
 
 prompt_path = base / "cs336_alignment" / "prompts"
 
+MODEL_ID = "google/gemma-3-1b-it"
+
 # Per prompt file: how to grade it, and where generation stops (handout 3.4).
 PROMPTS = {
     "question_only.prompt": {"reward_fn": question_only_reward_fn, "stop": None},
@@ -31,13 +33,14 @@ def main():
         filled_prompts[name] = [template.format(question=t["question"]) for t in tests]
 
     # Start the vLLM server; it is stopped automatically when the script exits.
-    server = VLLMServer(model_id="allenai/OLMo-2-0425-1B", gpu=0)
+    server = VLLMServer(model_id=MODEL_ID, gpu=0)
     server.start()
 
     sampling_params = {}
     for name, config in PROMPTS.items():
         params = {
             "temperature": 1.0,
+            "top_p": 1.0, "top_k": 0,  # override Gemma's defaults
             "max_tokens": 512,
             "n": 1,
             "seed": 0,
@@ -73,8 +76,8 @@ def main():
         print(name, counts)
 
     # Save prompts, completions and rewards, one .jsonl file per prompt
-    output_dir = base / "outputs"
-    output_dir.mkdir(exist_ok=True)
+    output_dir = base / "outputs" / MODEL_ID.split("/")[-1]
+    output_dir.mkdir(parents=True, exist_ok=True)
     for name, config in PROMPTS.items():
         with open(output_dir / f"{Path(name).stem}.jsonl", "w") as f:
             for prompt, completion, truth, reward in zip(
