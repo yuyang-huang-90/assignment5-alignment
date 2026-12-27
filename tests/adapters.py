@@ -266,6 +266,14 @@ def run_compute_policy_gradient_loss(
             objective = torch.minimum(objective, advantages * ratio.clamp(1 - cliprange, 1 + cliprange))
         return -objective, {}
 
+    elif importance_reweighting_method == "gspo":
+        advantages = raw_rewards_or_advantages.reshape(-1, 1)
+        log_ratio = (policy_log_probs - old_log_probs) * response_mask
+        token_count = response_mask.sum(dim=-1, keepdim=True).clamp(min=1)
+        ratio = torch.exp(log_ratio.sum(dim=-1, keepdim=True) / token_count)  # one per sequence
+        objective = torch.minimum(advantages * ratio, advantages * ratio.clamp(1 - cliprange, 1 + cliprange))
+        return -objective * torch.ones_like(policy_log_probs), {}
+
     raise NotImplementedError
 
 
