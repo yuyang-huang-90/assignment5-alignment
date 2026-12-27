@@ -198,7 +198,7 @@ def run_compute_group_normalized_rewards(
         group_mean = raw_rewards.mean(dim=-1, keepdim=True)
         group_std = raw_rewards.std(dim=-1, keepdim=True)
         advantages = (raw_rewards - group_mean) / (group_std + advantage_eps)
-        return advantages.reshape(-1), { "mean": group_mean, "std": group_std }
+        return advantages.reshape(-1), {"mean": group_mean.mean().item(), "std": group_std.mean().item()}
     raise NotImplementedError
 
 
@@ -377,7 +377,41 @@ def run_grpo_train_step(
                 Dict with metadata from the underlying loss call, gradient norm
                 before clipping, and any other statistics you might want to log.
     """
-    raise NotImplementedError
+    if importance_reweighting_method != "none" or loss_normalization != "sequence":
+        raise NotImplementedError
+    data = run_tokenize_prompt_and_output(repeated_prompts, rollout_responses, tokenizer)
+    raw_rewards, reward_info = run_compute_rollout_rewards(reward_fn, rollout_responses, repeated_ground_truths)
+    advantages, _ = run_compute_group_normalized_rewards(raw_rewards, group_size, baseline, advantage_eps, advantage_normalizer)
+    device = next(model.parameters()).device
+    batch_size = len(data["input_ids"])
+    microbatch_size = max(1, batch_size // gradient_accumulation_steps)
+    total_loss = 0.0
+    total_entropy = 0.0
+
+    optimizer.zero_grad()
+
+    for start in range(0, batch_size, microbatch_size):
+        piece = slice(start, start + microbatch_size)
+        input_ids = data["input_ids"][piece].to(device)
+        labels = data["labels"][piece].to(device)
+        mask = data["response_mask"][piece].to(device)
+        adv = advantages[piece].to(device)
+        out = run_get_response_log_probs(model, input_ids, labels, return_token_entropy=True)
+        per_token, _ = run_compute_policy_gradient_loss(adv, out["log_probs"])
+        loss = run_aggregate_loss_across_microbatch(per_token, mask, loss_normalization, normalization_constant)
+        loss = loss * (len(input_ids) / batch_size)
+        loss.backward()
+        total_loss += loss.detach()
+        entropy = run_aggregate_loss_across_microbatch(out["token_entropy"].detach(), mask)
+        total_entropy += entropy.item() * (len(input_ids) / batch_size)
+
+    grad_norm = None
+    if max_grad_norm is not None:
+        grad_norm = torch.nn.utils.clip_grad_norm_(model.parameters(), max_grad_norm)
+    optimizer.step()
+    optimizer.zero_grad()
+
+    return total_loss, {**reward_info, "grad_norm": grad_norm, "token_entropy": total_entropy}
 
 
 """
