@@ -43,7 +43,8 @@ def get_response_log_probs(
     logits = model(input_ids).logits
     all_log_probs = F.log_softmax(logits, dim=-1)
     label_log_probs = torch.gather(all_log_probs, dim=-1, index=labels.unsqueeze(-1)).squeeze(-1)
-    token_entropy = -torch.sum(torch.exp(all_log_probs) * all_log_probs, dim=-1)
+    with torch.no_grad():  # only logged, so do not keep memory for its gradient
+        token_entropy = -torch.sum(torch.exp(all_log_probs) * all_log_probs, dim=-1)
     if return_token_entropy:
         return {
                 "log_probs": label_log_probs,
@@ -114,9 +115,12 @@ def compute_policy_gradient_loss(
         advantages = raw_rewards_or_advantages.reshape(-1, 1)
         ratio = torch.exp(policy_log_probs - old_log_probs)
         objective = advantages * ratio
+        info = {}
         if importance_reweighting_method == "grpo":
             objective = torch.minimum(objective, advantages * ratio.clamp(1 - cliprange, 1 + cliprange))
-        return -objective, {}
+            clipped = (ratio.detach() - 1).abs() > cliprange
+            info["clip_fraction"] = (clipped if response_mask is None else clipped[response_mask.bool()]).float().mean()
+        return -objective, info
 
     elif importance_reweighting_method == "gspo":
         advantages = raw_rewards_or_advantages.reshape(-1, 1)
@@ -124,7 +128,8 @@ def compute_policy_gradient_loss(
         token_count = response_mask.sum(dim=-1, keepdim=True).clamp(min=1)
         ratio = torch.exp(log_ratio.sum(dim=-1, keepdim=True) / token_count)  # one per sequence
         objective = torch.minimum(advantages * ratio, advantages * ratio.clamp(1 - cliprange, 1 + cliprange))
-        return -objective * torch.ones_like(policy_log_probs), {}
+        clip_fraction = ((ratio.detach() - 1).abs() > cliprange).float().mean()
+        return -objective * torch.ones_like(policy_log_probs), {"clip_fraction": clip_fraction}
 
     raise NotImplementedError
 
@@ -165,12 +170,13 @@ def grpo_train_step(
 ) -> tuple[torch.Tensor, dict[str, torch.Tensor | float]]:
     data = tokenize_prompt_and_output(repeated_prompts, rollout_responses, tokenizer)
     raw_rewards, reward_info = compute_rollout_rewards(reward_fn, rollout_responses, repeated_ground_truths)
-    advantages, _ = compute_group_normalized_rewards(raw_rewards, group_size, baseline, advantage_eps, advantage_normalizer)
+    advantages, group_info = compute_group_normalized_rewards(raw_rewards, group_size, baseline, advantage_eps, advantage_normalizer)
     device = next(model.parameters()).device
     batch_size = len(data["input_ids"])
     microbatch_size = max(1, batch_size // gradient_accumulation_steps)
     total_loss = 0.0
     total_entropy = 0.0
+    loss_info = {}
 
     optimizer.zero_grad()
 
@@ -181,7 +187,7 @@ def grpo_train_step(
         mask = data["response_mask"][piece].to(device)
         adv = advantages[piece].to(device)
         out = get_response_log_probs(model, input_ids, labels, return_token_entropy=True)
-        per_token, _ = compute_policy_gradient_loss(
+        per_token, piece_info = compute_policy_gradient_loss(
             adv, out["log_probs"], importance_reweighting_method,
             old_log_probs=None if old_log_probs is None else old_log_probs[piece].to(device),
             response_mask=mask,
@@ -194,6 +200,8 @@ def grpo_train_step(
         total_loss += loss.detach()
         entropy = aggregate_loss_across_microbatch(out["token_entropy"].detach(), mask)
         total_entropy += entropy.item() * (len(input_ids) / batch_size)
+        for key, value in piece_info.items():
+            loss_info[key] = loss_info.get(key, 0.0) + value.item() * (len(input_ids) / batch_size)
 
     grad_norm = None
     if max_grad_norm is not None:
@@ -201,4 +209,10 @@ def grpo_train_step(
     optimizer.step()
     optimizer.zero_grad()
 
-    return total_loss, {**reward_info, "grad_norm": grad_norm, "token_entropy": total_entropy}
+    return total_loss, {
+        **reward_info,
+        **loss_info,
+        "group_reward_std": group_info["std"],
+        "grad_norm": grad_norm,
+        "token_entropy": total_entropy,
+    }
